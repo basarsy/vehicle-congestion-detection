@@ -85,3 +85,37 @@ def visible_tracks(tracks):
     predicted boxes; those are not real observations and are skipped.
     """
     return [t for t in tracks if t.is_confirmed() and t.time_since_update == 0]
+
+
+def parse_roi(text):
+    """Parse a polygon written as "x1,y1 x2,y2 x3,y3 ..." (pixels)."""
+    points = []
+    for pair in text.split():
+        parts = pair.split(",")
+        if len(parts) != 2:
+            raise ValueError(f"Region point {pair!r} must be written as x,y")
+        try:
+            points.append((int(parts[0]), int(parts[1])))
+        except ValueError:
+            raise ValueError(f"Region point {pair!r} must contain whole numbers") from None
+    if len(points) < 3:
+        raise ValueError("Region needs at least 3 points, e.g. \"0,400 1280,400 1280,720\"")
+    return points
+
+
+def point_in_polygon(point, polygon):
+    """Ray casting: count polygon edges crossed by a ray going right from the point."""
+    x, y = point
+    inside = False
+    for (x1, y1), (x2, y2) in zip(polygon, polygon[1:] + polygon[:1]):
+        if (y1 > y) != (y2 > y):
+            x_cross = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
+            if x < x_cross:
+                inside = not inside
+    return inside
+
+
+def bottom_centre(box):
+    """Where a vehicle's box touches the road."""
+    x1, _, x2, y2 = box
+    return ((x1 + x2) / 2, y2)
