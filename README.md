@@ -57,6 +57,8 @@ docker run --rm -v "$PWD:/data" vehicle-congestion-detection /data/traffic.mp4 -
 
 On Windows PowerShell use `-v "${PWD}:/data"`. The container always runs headless (`--no-display`).
 
+To use a larger YOLO model, pass its name, e.g. `--model yolov8s.pt`. It is downloaded into your mounted folder on first use and reused after that.
+
 ### Option B: Local Python
 
 Requires Python 3.12 (the tested version). Install the pinned dependencies:

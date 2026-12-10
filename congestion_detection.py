@@ -18,7 +18,7 @@ from deep_sort_realtime.deepsort_tracker import DeepSort
 from ultralytics import YOLO
 
 from congestion import (CongestionMonitor, Level, TrafficMeter, bottom_centre,
-                        parse_roi, point_in_polygon, visible_tracks)
+                        full_frame_region, parse_roi, point_in_polygon, visible_tracks)
 
 # Vehicle class IDs in COCO dataset
 VEHICLE_CLASSES = [2, 3, 5, 7]  # car, motorcycle, bus, truck
@@ -169,7 +169,8 @@ def annotate_vehicles(frame, tracks, monitor, video_time, roi):
     for track in visible_tracks(tracks):
         box = tuple(map(int, track.to_ltrb()))
         status = monitor.observe(track.track_id, video_time, box)
-        in_region = point_in_polygon(bottom_centre(box), roi)
+        height, width = frame.shape[:2]
+        in_region = point_in_polygon(bottom_centre(box, width, height), roi)
         draw_vehicle(frame, box, track.track_id, status, in_region)
         if in_region:
             boxes.append(box)
@@ -221,7 +222,7 @@ def main():
         except ValueError as e:
             fail(f"Invalid --roi: {e}")
     else:
-        roi = [(0, 0), (width - 1, 0), (width - 1, height - 1), (0, height - 1)]
+        roi = full_frame_region(width, height)
     roi_mask = region_mask(roi, width, height)
     roi_area = cv2.countNonZero(roi_mask)
     if roi_area == 0:

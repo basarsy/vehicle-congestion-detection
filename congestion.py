@@ -112,11 +112,24 @@ def parse_roi(text):
     return points
 
 
+def _on_segment(point, a, b):
+    (x, y), (x1, y1), (x2, y2) = point, a, b
+    cross = (x2 - x1) * (y - y1) - (y2 - y1) * (x - x1)
+    return (abs(cross) < 1e-9 and min(x1, x2) <= x <= max(x1, x2)
+            and min(y1, y2) <= y <= max(y1, y2))
+
+
 def point_in_polygon(point, polygon):
-    """Ray casting: count polygon edges crossed by a ray going right from the point."""
+    """True if the point is inside the polygon or on its border.
+
+    Ray casting: count polygon edges crossed by a ray going right from the point.
+    """
     x, y = point
+    edges = list(zip(polygon, polygon[1:] + polygon[:1]))
+    if any(_on_segment(point, a, b) for a, b in edges):
+        return True
     inside = False
-    for (x1, y1), (x2, y2) in zip(polygon, polygon[1:] + polygon[:1]):
+    for (x1, y1), (x2, y2) in edges:
         if (y1 > y) != (y2 > y):
             x_cross = x1 + (y - y1) * (x2 - x1) / (y2 - y1)
             if x < x_cross:
@@ -124,10 +137,16 @@ def point_in_polygon(point, polygon):
     return inside
 
 
-def bottom_centre(box):
-    """Where a vehicle's box touches the road."""
+def bottom_centre(box, width, height):
+    """Where a vehicle's box touches the road, clamped to the frame.
+
+    Clamping matters because detector and tracker boxes can reach or pass
+    the frame edge, and the nearest vehicles sit at the bottom of the frame.
+    """
     x1, _, x2, y2 = box
-    return ((x1 + x2) / 2, y2)
+    x = min(max((x1 + x2) / 2, 0), width - 1)
+    y = min(max(y2, 0), height - 1)
+    return (x, y)
 
 
 class Level(Enum):
@@ -189,3 +208,8 @@ class TrafficMeter:
         if speed < self.jam_speed and occupancy >= self.jam_occupancy:
             return Level.CONGESTED
         return Level.SLOW
+
+
+def full_frame_region(width, height):
+    """Default lane region: the whole frame."""
+    return [(0, 0), (width - 1, 0), (width - 1, height - 1), (0, height - 1)]

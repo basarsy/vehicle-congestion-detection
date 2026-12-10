@@ -17,8 +17,12 @@ RUN pip install --extra-index-url https://download.pytorch.org/whl/cpu -r requir
 
 COPY congestion.py congestion_detection.py yolov8n.pt ./
 
-RUN useradd --create-home appuser
+RUN useradd --create-home appuser && mkdir /data && chown appuser /data
 USER appuser
+
+# Work in the mounted folder: relative paths resolve there, and models passed
+# by name (e.g. --model yolov8s.pt) are downloaded there and reused next run
+WORKDIR /data
 
 # No display inside a container; mount videos at /data
 ENTRYPOINT ["python", "/app/congestion_detection.py", "--model", "/app/yolov8n.pt", "--no-display"]
