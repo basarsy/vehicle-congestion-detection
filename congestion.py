@@ -6,8 +6,10 @@ do not depend on how fast the machine processes the video.
 """
 
 import math
+import statistics
 from collections import deque
 from dataclasses import dataclass
+from enum import Enum
 
 # A vehicle is "moving" if its box centre travelled at least this fraction
 # of its own box height within MOVEMENT_WINDOW_SEC. Relative to box size so
@@ -17,6 +19,13 @@ MOVEMENT_THRESHOLD = 0.1
 
 # Forget a vehicle's data once it has not been seen for this long.
 FORGET_AFTER_SEC = 1.0
+
+# Traffic level thresholds. Speed is in box-heights per second, so these
+# depend on camera angle (a box seen from above is a car length, from the
+# side only a car height). Occupancy is the share of the region covered.
+SLOW_SPEED = 1.0
+JAM_SPEED = 0.3
+JAM_OCCUPANCY = 0.15
 
 
 @dataclass
@@ -119,3 +128,64 @@ def bottom_centre(box):
     """Where a vehicle's box touches the road."""
     x1, _, x2, y2 = box
     return ((x1 + x2) / 2, y2)
+
+
+class Level(Enum):
+    FREE_FLOW = "Free flow"
+    SLOW = "Slow"
+    CONGESTED = "Congested"
+
+
+@dataclass
+class Reading:
+    level: Level | None   # None while warming up
+    speed: float | None   # average speed, None if no vehicle had a speed
+    occupancy: float      # average share of the region covered, 0..1
+    vehicles: float       # average number of vehicles in the region
+
+
+class TrafficMeter:
+    """Averages per-frame speed and occupancy over a time window into a level.
+
+    Congested means slow *and* crowded, so a single stopped vehicle on an
+    empty road never counts as a jam; averaging over the window means a
+    short stop such as a red light does not flip the level.
+    """
+
+    def __init__(self, window=30.0, slow_speed=SLOW_SPEED, jam_speed=JAM_SPEED,
+                 jam_occupancy=JAM_OCCUPANCY, warmup=5.0):
+        if window <= 0:
+            raise ValueError("Averaging window must be positive")
+        self.window = window
+        self.slow_speed = slow_speed
+        self.jam_speed = jam_speed
+        self.jam_occupancy = jam_occupancy
+        self.warmup = min(warmup, window)
+        self._samples = deque()  # (time, median speed or None, occupancy, vehicles)
+        self._first_time = None
+
+    def add(self, now, speeds, occupancy, vehicles):
+        """Add one frame's readings for the vehicles in the region."""
+        if self._first_time is None:
+            self._first_time = now
+        median = statistics.median(speeds) if speeds else None
+        self._samples.append((now, median, occupancy, vehicles))
+        while self._samples[0][0] <= now - self.window:
+            self._samples.popleft()
+
+        speed_samples = [s[1] for s in self._samples if s[1] is not None]
+        speed = statistics.fmean(speed_samples) if speed_samples else None
+        occupancy = statistics.fmean(s[2] for s in self._samples)
+        vehicles = statistics.fmean(s[3] for s in self._samples)
+
+        level = None
+        if now - self._first_time >= self.warmup:
+            level = self._classify(speed, occupancy)
+        return Reading(level, speed, occupancy, vehicles)
+
+    def _classify(self, speed, occupancy):
+        if speed is None or speed >= self.slow_speed:
+            return Level.FREE_FLOW
+        if speed < self.jam_speed and occupancy >= self.jam_occupancy:
+            return Level.CONGESTED
+        return Level.SLOW
