@@ -23,6 +23,7 @@ FORGET_AFTER_SEC = 1.0
 class Status:
     congested: bool
     stopped_for: float  # seconds the vehicle has been stopped, 0 if moving
+    speed: float | None = None  # box-heights per second; None until enough history
 
 
 class CongestionMonitor:
@@ -56,12 +57,13 @@ class CongestionMonitor:
             return Status(False, 0.0)  # not enough history yet
 
         moved = math.hypot(cx - old_cx, cy - old_cy) / box_height
+        speed = moved / (now - oldest_time)
         if moved >= self.movement_threshold:
             self._stopped_since.pop(track_id, None)
-            return Status(False, 0.0)
+            return Status(False, 0.0, speed)
 
         stopped_for = now - self._stopped_since.setdefault(track_id, now)
-        return Status(stopped_for >= self.congestion_time, stopped_for)
+        return Status(stopped_for >= self.congestion_time, stopped_for, speed)
 
     def forget_stale(self, now):
         """Drop all data for vehicles not seen within `forget_after` seconds."""

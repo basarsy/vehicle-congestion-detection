@@ -1,3 +1,5 @@
+import pytest
+
 from congestion import CongestionMonitor, visible_tracks
 
 FPS = 30
@@ -112,3 +114,18 @@ def test_visible_tracks_keeps_only_confirmed_tracks_matched_this_frame():
         FakeTrack("tentative", confirmed=False, time_since_update=0),
     ]
     assert [t.track_id for t in visible_tracks(tracks)] == ["matched"]
+
+
+# Speed, in box-heights per second, for the traffic level.
+def test_speed_is_box_heights_per_second():
+    # 100 px box moving 5 px/frame = 150 px/s = 1.5 box-heights/s
+    boxes = [(100 + 5 * i, 100, 200 + 5 * i, 200) for i in range(FPS)]
+    assert run(CongestionMonitor(3.0), "1", boxes).speed == pytest.approx(1.5, rel=0.05)
+
+
+def test_stationary_speed_is_zero():
+    assert run(CongestionMonitor(3.0), "1", still(1.0)).speed == 0
+
+
+def test_speed_unknown_before_window_filled():
+    assert run(CongestionMonitor(3.0), "1", still(0.2)).speed is None
