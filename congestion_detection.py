@@ -72,6 +72,13 @@ def parse_args():
         help=f"Time threshold for congestion detection in seconds (default: {CONGESTION_TIME_SEC})"
     )
     parser.add_argument(
+        "--imgsz",
+        type=int,
+        default=640,
+        help="YOLO inference size in pixels; raise it (e.g. 1280) for small, distant "
+             "vehicles (default: 640)"
+    )
+    parser.add_argument(
         "--roi",
         type=str,
         default=None,
@@ -123,9 +130,10 @@ def open_writer(path, fps, width, height):
     return writer
 
 
-def detect_vehicles(model, frame, confidence):
+def detect_vehicles(model, frame, confidence, imgsz):
     """Run YOLO on a frame; return vehicle detections in Deep SORT's format."""
-    result = model(frame, classes=VEHICLE_CLASSES, conf=confidence, verbose=False)[0]
+    result = model(frame, classes=VEHICLE_CLASSES, conf=confidence, imgsz=imgsz,
+                   verbose=False)[0]
     detections = []
     for box in result.boxes:
         x1, y1, x2, y2 = map(int, box.xyxy[0])
@@ -133,17 +141,23 @@ def detect_vehicles(model, frame, confidence):
     return detections
 
 
+def overlay_scale(frame):
+    """Grow text and lines on frames wider than 1280 px so they stay readable."""
+    return max(1.0, frame.shape[1] / 1280)
+
+
 def draw_vehicle(frame, box, track_id, status, in_region):
     x1, y1, x2, y2 = box
+    k = overlay_scale(frame)
     color = (0, 255, 0) if in_region else (150, 150, 150)
     label = f'ID: {track_id}'
     if in_region and status.congested:
         color = (0, 0, 255)
         label += f" (slow: {status.stopped_for:.1f}s)"
 
-    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-    cv2.putText(frame, label, (x1, y1 - 10),
-                cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+    cv2.rectangle(frame, (x1, y1), (x2, y2), color, round(2 * k))
+    cv2.putText(frame, label, (x1, y1 - round(10 * k)),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6 * k, color, round(2 * k))
 
 
 def annotate_vehicles(frame, tracks, monitor, video_time, roi):
@@ -179,7 +193,8 @@ def occupancy(boxes, roi_mask, roi_area):
 
 
 def draw_region(frame, roi):
-    cv2.polylines(frame, [np.array(roi, dtype=np.int32)], True, (0, 255, 255), 2)
+    cv2.polylines(frame, [np.array(roi, dtype=np.int32)], True, (0, 255, 255),
+                  round(2 * overlay_scale(frame)))
 
 
 def draw_summary(frame, reading):
@@ -187,10 +202,11 @@ def draw_summary(frame, reading):
     speed = f"{reading.speed:.1f}" if reading.speed is not None else "-"
     text = (f"{level} | speed {speed} | occupancy {reading.occupancy:.0%}"
             f" | vehicles {reading.vehicles:.0f}")
-    font, scale, thickness = cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2
+    k = overlay_scale(frame)
+    font, scale, thickness, pad = cv2.FONT_HERSHEY_SIMPLEX, 0.7 * k, round(2 * k), round(10 * k)
     (w, h), baseline = cv2.getTextSize(text, font, scale, thickness)
-    cv2.rectangle(frame, (0, 0), (w + 20, h + baseline + 20), (0, 0, 0), thickness=-1)
-    cv2.putText(frame, text, (10, h + 10), font, scale,
+    cv2.rectangle(frame, (0, 0), (w + 2 * pad, h + baseline + 2 * pad), (0, 0, 0), thickness=-1)
+    cv2.putText(frame, text, (pad, h + pad), font, scale,
                 LEVEL_COLORS[reading.level], thickness)
 
 
@@ -243,7 +259,7 @@ def main():
             # Video time, not wall-clock time, so results don't depend on processing speed
             video_time = frame_number / fps
 
-            detections = detect_vehicles(model, frame, args.confidence)
+            detections = detect_vehicles(model, frame, args.confidence, args.imgsz)
             tracks = tracker.update_tracks(detections, frame=frame)
             draw_region(frame, roi)
             boxes, speeds = annotate_vehicles(frame, tracks, monitor, video_time, roi)

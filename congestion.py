@@ -23,8 +23,8 @@ FORGET_AFTER_SEC = 1.0
 # Traffic level thresholds. Speed is in box-heights per second, so these
 # depend on camera angle (a box seen from above is a car length, from the
 # side only a car height). Occupancy is the share of the region covered.
-SLOW_SPEED = 1.0
-JAM_SPEED = 0.3
+SLOW_SPEED = 0.7
+JAM_SPEED = 0.35
 JAM_OCCUPANCY = 0.15
 
 

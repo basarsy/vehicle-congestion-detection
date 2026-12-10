@@ -1,6 +1,10 @@
 # Traffic Congestion Detection using YOLOv8 and Deep SORT
 
-This project implements a real-time traffic congestion detection system using advanced object detection and multi-object tracking techniques. It detects vehicles in video footage and monitors their movement to estimate traffic congestion levels on roads.
+![Demo: queued city traffic graded Congested, then a motorway graded Free flow](docs/demo.gif)
+
+*Top-left banner: the traffic level for the road, with average speed, occupancy and vehicle count. Yellow outline: the lane region being measured. Footage credits [below](#demo-footage).*
+
+This project implements a traffic congestion detection system using advanced object detection and multi-object tracking techniques. It detects vehicles in video footage and monitors their movement to estimate traffic congestion levels on roads.
 
 ---
 
@@ -21,7 +25,7 @@ This project combines the powerful YOLOv8 object detection model with the Deep S
 
 ## Features
 
-- **Real-time Processing**: Process video files with real-time visualization
+- **Live Preview**: Watch the annotated video while it is processed (about 12–17 FPS on CPU with the default model in our tests)
 - **Command-Line Interface**: Flexible configuration via command-line arguments
 - **Output Video Saving**: Option to save processed videos with annotations
 - **Memory Management**: Automatic cleanup of old tracking data to prevent memory leaks
@@ -105,6 +109,7 @@ Options:
   --model PATH             Path to YOLO model weights (default: yolov8n.pt)
   --confidence FLOAT       Confidence threshold for detections (default: 0.3)
   --congestion-time FLOAT  Seconds a vehicle must be stopped to be marked slow (default: 3.0)
+  --imgsz INT              YOLO inference size; raise for small, distant vehicles (default: 640)
   --roi "X,Y X,Y X,Y ..."  Lane region polygon in pixels (default: whole frame)
   --window FLOAT           Seconds of video averaged into the traffic level (default: 30)
   --no-display             Don't display video in real-time (headless mode)
@@ -201,6 +206,7 @@ You can adjust the following parameters either by modifying constants in the cod
 
 - **`--confidence`**: Confidence threshold for detections (default: 0.3)
 - **`--congestion-time`**: Seconds a vehicle must be stopped to be marked slow (default: 3.0)
+- **`--imgsz`**: YOLO inference size in pixels (default: 640). Distant vehicles need more, e.g. `--imgsz 1280`, at a large speed cost.
 - **`--roi`**: Lane region polygon in pixels (default: whole frame)
 - **`--window`**: Seconds of video averaged into the traffic level (default: 30)
 - **`--model`**: Path to YOLO model weights (default: yolov8n.pt)
@@ -225,3 +231,26 @@ You can adjust the following parameters either by modifying constants in the cod
 - **Confidence Threshold**: Increase confidence threshold to reduce false detections and improve speed
 - **Video Resolution**: Lower resolution videos process faster but may reduce detection accuracy
 
+---
+
+## Limitations
+
+- **Camera-dependent thresholds.** Speeds are measured relative to box size, so the same real speed reads differently from above, from the side, or head-on. The defaults were tuned on the demo clips; check them against your own camera.
+- **Small, distant vehicles.** At the default 640 px inference size, cars only ~40 px long in a 1080p frame are not detected. `--imgsz 1280` or `1920` with a larger model (e.g. `yolov8s.pt`) fixes detection, but is several times slower on CPU, and Deep SORT still loses track of tiny fast vehicles often.
+- **Fixed cameras only.** A panning or handheld camera turns camera motion into apparent vehicle speed.
+
+---
+
+## Demo Footage
+
+The demo GIF shows annotated excerpts of these openly licensed clips from Wikimedia Commons:
+
+- [Video Codec Test rush hour 1080p25](https://commons.wikimedia.org/wiki/File:Video_Codec_Test_rush_hour_1080p25.y4m.webm) by Taurus Media Technik, via [Xiph.org](http://media.xiph.org/video/derf/), [CC0](https://creativecommons.org/publicdomain/zero/1.0/). The file reports 1000 FPS; it was re-saved at its real 25 FPS before processing.
+- [Motorway A40 - on bridge above the traffic](https://commons.wikimedia.org/wiki/File:Motorway_A40_-_on_bridge_above_the_traffic.webm) by Kathinka Engels, [CC BY 3.0](https://creativecommons.org/licenses/by/3.0/). Changed: cropped in time, annotated, converted to GIF.
+
+Commands used (default thresholds and model):
+
+```bash
+docker run --rm -v "$PWD:/data" vehicle-congestion-detection /data/rush_hour_25fps.mp4 -o /data/rush_out.mp4
+docker run --rm -v "$PWD:/data" vehicle-congestion-detection /data/a40.webm -o /data/a40_out.mp4 --roi "0,640 620,425 870,418 1000,720 0,720"
+```
