@@ -26,8 +26,7 @@ CONGESTION_TIME_SEC = 3
 CONFIDENCE_THRESHOLD = 0.3
 
 
-def main():
-    """Main function to process video for traffic congestion detection."""
+def parse_args():
     parser = argparse.ArgumentParser(
         description="Traffic congestion detection using YOLOv8 and Deep SORT"
     )
@@ -67,147 +66,146 @@ def main():
         action="store_true",
         help="Don't display video in real-time (useful for headless processing)"
     )
-    
-    args = parser.parse_args()
-    
-    # Initialize YOLO model
+    return parser.parse_args()
+
+
+def fail(message):
+    print(f"Error: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def open_video(path):
+    """Open a video file and return (capture, fps, width, height, frame_count)."""
+    if not Path(path).exists():
+        fail(f"Video file not found: {path}")
+
+    cap = cv2.VideoCapture(path)
+    if not cap.isOpened():
+        fail(f"Could not open video file: {path}")
+
+    fps = cap.get(cv2.CAP_PROP_FPS)
+    if fps <= 0:
+        fail(f"Could not read frame rate of: {path}")
+
+    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
+    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
+    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+    return cap, fps, width, height, total_frames
+
+
+def open_writer(path, fps, width, height):
+    writer = cv2.VideoWriter(path, cv2.VideoWriter_fourcc(*'mp4v'), fps, (width, height))
+    if not writer.isOpened():
+        fail(f"Could not create output video: {path}")
+    return writer
+
+
+def detect_vehicles(model, frame, confidence):
+    """Run YOLO on a frame; return vehicle detections in Deep SORT's format."""
+    result = model(frame, classes=VEHICLE_CLASSES, conf=confidence, verbose=False)[0]
+    detections = []
+    for box in result.boxes:
+        x1, y1, x2, y2 = map(int, box.xyxy[0])
+        detections.append(([x1, y1, x2 - x1, y2 - y1], float(box.conf[0]), int(box.cls[0])))
+    return detections
+
+
+def draw_vehicle(frame, box, track_id, status):
+    x1, y1, x2, y2 = box
+    color = (0, 255, 0)
+    label = f'ID: {track_id}'
+    if status.congested:
+        color = (0, 0, 255)
+        label += f" (slow: {status.stopped_for:.1f}s)"
+
+    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+    cv2.putText(frame, label, (x1, y1 - 10),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
+
+
+def annotate_vehicles(frame, tracks, monitor, video_time):
+    """Update each visible vehicle's status and draw it.
+
+    Returns (congested_count, total_count).
+    """
+    congested = total = 0
+    for track in visible_tracks(tracks):
+        box = tuple(map(int, track.to_ltrb()))
+        status = monitor.observe(track.track_id, video_time, box)
+        draw_vehicle(frame, box, track.track_id, status)
+        total += 1
+        congested += status.congested
+    return congested, total
+
+
+def draw_summary(frame, congested, total, frame_number, total_frames):
+    density = round(congested / total * 100, 2) if total > 0 else 0
+    info_text = f"Congestion: {density}% | Vehicles: {total} | Frame: {frame_number}/{total_frames}"
+    cv2.putText(frame, info_text, (10, 30),
+                cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
+
+
+def main():
+    args = parse_args()
+    cap, fps, width, height, total_frames = open_video(args.input_video)
+    print(f"Video properties: {width}x{height} @ {fps:.2f} FPS, {total_frames} frames")
+
     try:
         model = YOLO(args.model)
         print(f"Loaded YOLO model: {args.model}")
     except Exception as e:
-        print(f"Error loading YOLO model: {e}", file=sys.stderr)
-        sys.exit(1)
-    
-    # Initialize Deep SORT tracker
+        fail(f"Could not load YOLO model: {e}")
+
     tracker = DeepSort(max_age=15)
-    
-    # Check if video file exists
-    video_path = args.input_video
-    if not Path(video_path).exists():
-        print(f"Error: Video file not found: {video_path}", file=sys.stderr)
-        sys.exit(1)
-    
-    # Open video
-    cap = cv2.VideoCapture(video_path)
-    if not cap.isOpened():
-        print(f"Error: Could not open video file: {video_path}", file=sys.stderr)
-        sys.exit(1)
-    
-    # Get video properties
-    fps = cap.get(cv2.CAP_PROP_FPS)
-    width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
-    height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
-    total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-
-    if fps <= 0:
-        print(f"Error: Could not read frame rate of: {video_path}", file=sys.stderr)
-        sys.exit(1)
-
-    print(f"Video properties: {width}x{height} @ {fps:.2f} FPS, {total_frames} frames")
-    
-    # Setup video writer if output path provided
-    writer = None
-    if args.output:
-        fourcc = cv2.VideoWriter_fourcc(*'mp4v')
-        writer = cv2.VideoWriter(args.output, fourcc, fps, (width, height))
-        print(f"Output video will be saved to: {args.output}")
-    
     monitor = CongestionMonitor(congestion_time=args.congestion_time)
 
-    current_frame_count = 0
+    writer = None
+    if args.output:
+        writer = open_writer(args.output, fps, width, height)
+        print(f"Output video will be saved to: {args.output}")
+
+    frame_number = 0
     start_time = time.time()
-    
+
     try:
-        while cap.isOpened():
-            ret, frame = cap.read()
-            if not ret:
+        while True:
+            ok, frame = cap.read()
+            if not ok:
                 break
 
-            current_frame_count += 1
+            frame_number += 1
             # Video time, not wall-clock time, so results don't depend on processing speed
-            video_time = current_frame_count / fps
+            video_time = frame_number / fps
 
-            # Detect vehicles using YOLO
-            results = model(frame, verbose=False)
-
-            detections = []
-
-            for r in results:
-                for box in r.boxes:
-                    x1, y1, x2, y2 = map(int, box.xyxy[0])
-                    conf = float(box.conf[0])
-                    cls = int(box.cls[0])
-
-                    if conf < args.confidence:
-                        continue
-
-                    if cls in VEHICLE_CLASSES:
-                        detections.append(([x1, y1, x2 - x1, y2 - y1], conf, cls))
-
-            # Update tracker
+            detections = detect_vehicles(model, frame, args.confidence)
             tracks = tracker.update_tracks(detections, frame=frame)
-
-            congested_vehicles = 0
-            total_tracked = 0
-
-            for track in visible_tracks(tracks):
-                track_id = track.track_id
-                x1, y1, x2, y2 = map(int, track.to_ltrb())
-                status = monitor.observe(track_id, video_time, (x1, y1, x2, y2))
-                total_tracked += 1
-
-                color = (0, 255, 0)
-                label = f'ID: {track_id}'
-
-                if status.congested:
-                    congested_vehicles += 1
-                    color = (0, 0, 255)
-                    label += f" (slow: {status.stopped_for:.1f}s)"
-
-                cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-                cv2.putText(frame, label, (x1, y1 - 10),
-                          cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-
+            congested, total = annotate_vehicles(frame, tracks, monitor, video_time)
             # Free data for vehicles that left the scene
             monitor.forget_stale(video_time)
+            draw_summary(frame, congested, total, frame_number, total_frames)
 
-            # Calculate congestion density
-            density = (congested_vehicles / total_tracked * 100) if total_tracked > 0 else 0
-            density = round(density, 2)
-
-            # Display info
-            info_text = f"Congestion: {density}% | Vehicles: {total_tracked} | Frame: {current_frame_count}/{total_frames}"
-            cv2.putText(frame, info_text, (10, 30),
-                      cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
-
-            # Progress indicator
-            if current_frame_count % 30 == 0:
+            if frame_number % 30 == 0:
                 elapsed = time.time() - start_time
-                fps_actual = current_frame_count / elapsed if elapsed > 0 else 0
-                progress = (current_frame_count / total_frames) * 100 if total_frames > 0 else 0
-                print(f"Progress: {progress:.1f}% | Processing: {fps_actual:.1f} FPS")
+                progress = (frame_number / total_frames) * 100 if total_frames > 0 else 0
+                print(f"Progress: {progress:.1f}% | Processing: {frame_number / elapsed:.1f} FPS")
 
-            # Write frame if output specified
             if writer:
                 writer.write(frame)
 
-            # Display frame
             if not args.no_display:
                 cv2.imshow("Traffic Congestion Detection", frame)
                 if cv2.waitKey(1) & 0xFF == ord('q'):
                     print("Stopped by user")
                     break
-        
+
         elapsed = time.time() - start_time
-        print(f"\nProcessing complete!")
+        print("\nProcessing complete!")
         print(f"Total time: {elapsed:.2f}s")
-        print(f"Average FPS: {current_frame_count / elapsed:.2f}" if elapsed > 0 else "")
-        
+        if elapsed > 0:
+            print(f"Average FPS: {frame_number / elapsed:.2f}")
+
     except KeyboardInterrupt:
         print("\nInterrupted by user")
-    except Exception as e:
-        print(f"Error during processing: {e}", file=sys.stderr)
-        raise
     finally:
         cap.release()
         if writer:
