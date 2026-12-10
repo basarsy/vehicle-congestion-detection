@@ -10,37 +10,20 @@ and identifies slow or stopped vehicles to calculate congestion density.
 import argparse
 import sys
 import time
-from collections import deque
 from pathlib import Path
 
 import cv2
 from deep_sort_realtime.deepsort_tracker import DeepSort
 from ultralytics import YOLO
 
+from congestion import CongestionMonitor, visible_tracks
+
 # Vehicle class IDs in COCO dataset
 VEHICLE_CLASSES = [2, 3, 5, 7]  # car, motorcycle, bus, truck
 
 # Configuration constants
 CONGESTION_TIME_SEC = 3
-Y_HISTORY_LENGTH = 5
 CONFIDENCE_THRESHOLD = 0.3
-MOVEMENT_THRESHOLD = 2  # pixels - minimum movement to consider vehicle moving
-
-
-def cleanup_old_tracks(track_start_times, track_y_history, last_seen_frame,
-                       current_frame, active_track_ids, max_frames_since_seen=30):
-    """Remove tracking data for tracks that haven't been seen recently."""
-    stale_ids = []
-    for track_id in list(track_start_times.keys()):
-        if track_id not in active_track_ids:
-            frames_since_seen = current_frame - last_seen_frame.get(track_id, current_frame)
-            if frames_since_seen > max_frames_since_seen:
-                stale_ids.append(track_id)
-    
-    for track_id in stale_ids:
-        track_start_times.pop(track_id, None)
-        track_y_history.pop(track_id, None)
-        last_seen_frame.pop(track_id, None)
 
 
 def main():
@@ -111,12 +94,16 @@ def main():
         sys.exit(1)
     
     # Get video properties
-    fps = int(cap.get(cv2.CAP_PROP_FPS))
+    fps = cap.get(cv2.CAP_PROP_FPS)
     width = int(cap.get(cv2.CAP_PROP_FRAME_WIDTH))
     height = int(cap.get(cv2.CAP_PROP_FRAME_HEIGHT))
     total_frames = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-    
-    print(f"Video properties: {width}x{height} @ {fps} FPS, {total_frames} frames")
+
+    if fps <= 0:
+        print(f"Error: Could not read frame rate of: {video_path}", file=sys.stderr)
+        sys.exit(1)
+
+    print(f"Video properties: {width}x{height} @ {fps:.2f} FPS, {total_frames} frames")
     
     # Setup video writer if output path provided
     writer = None
@@ -125,11 +112,8 @@ def main():
         writer = cv2.VideoWriter(args.output, fourcc, fps, (width, height))
         print(f"Output video will be saved to: {args.output}")
     
-    # Tracking data structures
-    track_start_times = {}
-    track_y_history = {}
-    last_seen_frame = {}
-    
+    monitor = CongestionMonitor(congestion_time=args.congestion_time)
+
     current_frame_count = 0
     start_time = time.time()
     
@@ -139,14 +123,14 @@ def main():
             if not ret:
                 break
 
-            current_time = time.time()
             current_frame_count += 1
+            # Video time, not wall-clock time, so results don't depend on processing speed
+            video_time = current_frame_count / fps
 
             # Detect vehicles using YOLO
             results = model(frame, verbose=False)
 
             detections = []
-            active_track_ids = set()
 
             for r in results:
                 for box in r.boxes:
@@ -166,71 +150,26 @@ def main():
             congested_vehicles = 0
             total_tracked = 0
 
-            for track in tracks:
-                if not track.is_confirmed():
-                    continue
-
+            for track in visible_tracks(tracks):
                 track_id = track.track_id
-                active_track_ids.add(track_id)
-                last_seen_frame[track_id] = current_frame_count
-
-                ltrb = track.to_ltrb()
-                x1, y1, x2, y2 = map(int, ltrb)
-                center_y = int((y1 + y2) / 2)
-
-                # Initialize history if needed
-                if track_id not in track_y_history:
-                    track_y_history[track_id] = deque(maxlen=Y_HISTORY_LENGTH)
-                track_y_history[track_id].append(center_y)
-
-                y_positions = track_y_history[track_id]
-                
-                # Need enough history to analyze
-                if len(y_positions) < Y_HISTORY_LENGTH:
-                    total_tracked += 1
-                    color = (0, 255, 0)
-                    label = f'ID: {track_id}'
-                    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
-                    cv2.putText(frame, label, (x1, y1 - 10),
-                              cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
-                    continue
-
-                # Calculate movement
-                delta_y = y_positions[-1] - y_positions[0]
-                
-                # Check if vehicle is moving (has significant movement)
-                is_moving = abs(delta_y) >= MOVEMENT_THRESHOLD
-                
-                if not is_moving:
-                    # Vehicle appears stopped or moving very slowly
-                    if track_id not in track_start_times:
-                        track_start_times[track_id] = current_time
-                    
-                    duration = current_time - track_start_times[track_id]
-                    is_congested = duration >= args.congestion_time
-                else:
-                    # Vehicle is moving, reset congestion timer
-                    track_start_times.pop(track_id, None)
-                    is_congested = False
-                    duration = 0
-
+                x1, y1, x2, y2 = map(int, track.to_ltrb())
+                status = monitor.observe(track_id, video_time, (x1, y1, x2, y2))
                 total_tracked += 1
 
                 color = (0, 255, 0)
                 label = f'ID: {track_id}'
 
-                if is_congested:
+                if status.congested:
                     congested_vehicles += 1
                     color = (0, 0, 255)
-                    label += f" (slow: {duration:.1f}s)"
+                    label += f" (slow: {status.stopped_for:.1f}s)"
 
                 cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
                 cv2.putText(frame, label, (x1, y1 - 10),
                           cv2.FONT_HERSHEY_SIMPLEX, 0.6, color, 2)
 
-            # Cleanup old tracks to prevent memory leak
-            cleanup_old_tracks(track_start_times, track_y_history, last_seen_frame,
-                             current_frame_count, active_track_ids)
+            # Free data for vehicles that left the scene
+            monitor.forget_stale(video_time)
 
             # Calculate congestion density
             density = (congested_vehicles / total_tracked * 100) if total_tracked > 0 else 0
